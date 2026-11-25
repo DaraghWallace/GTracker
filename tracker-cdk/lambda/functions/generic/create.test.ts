@@ -1,6 +1,6 @@
 import { handler } from './create';
 
-let putItems: any[] = [];
+// The generic create is only used for the Exercises table (admin only).
 
 jest.mock('@aws-sdk/lib-dynamodb', () => {
   const actual = jest.requireActual('@aws-sdk/lib-dynamodb');
@@ -9,7 +9,14 @@ jest.mock('@aws-sdk/lib-dynamodb', () => {
     DynamoDBDocumentClient: {
       from: () => ({
         send: jest.fn((command) => {
-          if (command instanceof actual.PutCommand) putItems.push(command.input.Item);
+          if (command instanceof actual.PutCommand) {
+            if (mockFailNextPut) return Promise.reject(mockFailNextPut);
+            // Real DynamoDB rejects undefined values, so the fake does too.
+            for (const [name, value] of Object.entries(command.input.Item ?? {})) {
+              if (value === undefined) return Promise.reject(new Error(`undefined value for ${name}`));
+            }
+            mockPutCommands.push(command.input);
+          }
           return Promise.resolve({});
         })
       })
@@ -17,68 +24,140 @@ jest.mock('@aws-sdk/lib-dynamodb', () => {
   };
 });
 
-const member = (sub: string) => ({ sub, "cognito:groups": "members" });
-const admin  = (sub: string) => ({ sub, "cognito:groups": "admins" });
+// jest only lets a mock factory use variables whose names start with "mock".
+let mockPutCommands: any[] = [];
+let mockFailNextPut: any = null;
 
-async function create(tableName: string, claims: Record<string, any>, body?: string) {
+const admin  = { sub: "ADMIN_1", "cognito:groups": "admins" };
+const member = { sub: "MEMBER_1", "cognito:groups": "members" };
+
+const goodExercise = () => ({
+  exerciseId: "11111111-1111-4111-8111-111111111111",
+  name: "Barbell curl", group: "arms", target: "biceps", ppl: "pull", author: "Dev - Dave",
+});
+
+async function create(claims: Record<string, any>, body: any, tableName = "Exercises") {
   process.env.TABLE_NAME = tableName;
-  return handler({ requestContext: { authorizer: { claims } }, body } as any);
+  return handler({
+    requestContext: { authorizer: { claims } },
+    body: body === undefined ? undefined : (typeof body === "string" ? body : JSON.stringify(body)),
+  } as any);
 }
 
-beforeEach(() => { putItems = []; });
+beforeEach(() => {
+  mockPutCommands = [];
+  mockFailNextPut = null;
+  jest.spyOn(console, 'error').mockImplementation(() => {}); // keep test output quiet
+});
 
-// Any signed-in user may create these. Exercises are admin-only (tested below).
-describe.each(["Sessions", "SessionExercises"])("create handler: %s", (tableName) => {
-  test('member creates (200) and the item is stamped with the caller', async () => {
-    const r = await create(tableName, member("U1"), JSON.stringify({ someField: "x" }));
-    expect(r.statusCode).toBe(200);
-    expect(putItems[0].userId).toBe("U1");
-  });
-
-  test('a userId in the body is ignored', async () => {
-    await create(tableName, member("U1"), JSON.stringify({ userId: "VICTIM" }));
-    expect(putItems[0].userId).toBe("U1");
-  });
-
-  test('400 for missing body', async () => {
-    expect((await create(tableName, member("U1"))).statusCode).toBe(400);
-    expect(putItems.length).toBe(0);
-  });
-
-  test('400 for invalid JSON', async () => {
-    expect((await create(tableName, member("U1"), "{not valid json")).statusCode).toBe(400);
-    expect(putItems.length).toBe(0);
-  });
-
+describe('who may call it', () => {
   test('401 with no sub', async () => {
-    expect((await create(tableName, { sub: null }, JSON.stringify({ a: 1 }))).statusCode).toBe(401);
-    expect(putItems.length).toBe(0);
+    const response = await create({ sub: null }, goodExercise());
+    expect(response.statusCode).toBe(401);
+    expect(mockPutCommands.length).toBe(0);
+  });
+
+  test('a member is rejected (403, nothing written)', async () => {
+    const response = await create(member, goodExercise());
+    expect(response.statusCode).toBe(403);
+    expect(mockPutCommands.length).toBe(0);
+  });
+
+  test('spoofed custom:userType developer, with no group, is rejected (403)', async () => {
+    const response = await create({ sub: "ATTACKER", "custom:userType": "developer" }, goodExercise());
+    expect(response.statusCode).toBe(403);
+    expect(mockPutCommands.length).toBe(0);
+  });
+
+  test('a lookalike group name is rejected (403)', async () => {
+    const response = await create({ sub: "ATTACKER", "cognito:groups": "not-admins-lol" }, goodExercise());
+    expect(response.statusCode).toBe(403);
   });
 });
 
-describe("create handler: Exercises (admin only)", () => {
-  test('admin creates (200)', async () => {
-    expect((await create("Exercises", admin("A1"), JSON.stringify({ name: "Curl" }))).statusCode).toBe(200);
-    expect(putItems.length).toBe(1);
+describe('only the Exercises table', () => {
+  test.each(["Sessions", "SessionExercises", "GtUserProfiles", "Whatever"])('%s is refused (404, nothing written)', async (table) => {
+    const response = await create(admin, goodExercise(), table);
+    expect(response.statusCode).toBe(404);
+    expect(mockPutCommands.length).toBe(0);
+  });
+});
+
+describe('admin creates an exercise', () => {
+  test('200, and the item is stamped with the caller', async () => {
+    const response = await create(admin, goodExercise());
+    expect(response.statusCode).toBe(200);
+    expect(mockPutCommands.length).toBe(1);
+    expect(mockPutCommands[0].TableName).toBe("Exercises");
+    expect(mockPutCommands[0].Item).toMatchObject({ ...goodExercise(), userId: "ADMIN_1" });
   });
 
-  test('member is rejected (403, nothing written)', async () => {
-    expect((await create("Exercises", member("U1"), JSON.stringify({ name: "Curl" }))).statusCode).toBe(403);
-    expect(putItems.length).toBe(0);
+  test('a userId in the body is ignored', async () => {
+    await create(admin, { ...goodExercise(), userId: "VICTIM" });
+    expect(mockPutCommands[0].Item.userId).toBe("ADMIN_1");
   });
 
-  test('spoofed custom:userType developer, no group, is rejected (403)', async () => {
-    const claims = { sub: "ATTACKER", "custom:userType": "developer" };
-    expect((await create("Exercises", claims, JSON.stringify({ name: "x" }))).statusCode).toBe(403);
-    expect(putItems.length).toBe(0);
+  test('extra fields in the body are dropped (item 2.4)', async () => {
+    await create(admin, { ...goodExercise(), isAdmin: true, createdBy: "VICTIM", huge: "x".repeat(5000) });
+    expect(Object.keys(mockPutCommands[0].Item).sort()).toEqual(
+      ["author", "dateDone", "exerciseId", "group", "name", "ppl", "target", "userId"]
+    );
   });
 
-  test('401 with no sub', async () => {
-    expect((await create("Exercises", { sub: null }, JSON.stringify({ a: 1 }))).statusCode).toBe(401);
+  test('the write carries the "must not already exist" condition', async () => {
+    await create(admin, goodExercise());
+    expect(mockPutCommands[0].ConditionExpression).toBe("attribute_not_exists(exerciseId)");
   });
 
-  test('admin: 400 for missing body and for invalid JSON', async () => {
-    expect((await create("Exercises", admin("A1"))).statusCode).toBe(400);
-    expect((await create("Exercises", admin("A1"), "{nope")).statusCode).toBe(400);
+  test('an exercise that already exists is not replaced (409)', async () => {
+    mockFailNextPut = Object.assign(new Error("conditional"), { name: "ConditionalCheckFailedException" });
+    const response = await create(admin, goodExercise());
+    expect(response.statusCode).toBe(409);
+    expect(mockPutCommands.length).toBe(0);
+  });
+});
+
+describe('bad input (400, nothing written)', () => {
+  test('missing body', async () => {
+    const response = await create(admin, undefined);
+    expect(response.statusCode).toBe(400);
+  });
+
+  test('invalid JSON', async () => {
+    const response = await create(admin, "not json");
+    expect(response.statusCode).toBe(400);
+  });
+
+  test.each([
+    ["null", "null"], ["an array", "[]"], ["a string", "\"hi\""],
+  ])('body is %s', async (_name, raw) => {
+    const response = await create(admin, raw);
+    expect(response.statusCode).toBe(400);
+  });
+
+  test.each([
+    ["name is missing",    { name: undefined }],
+    ["name is a number",   { name: 5 }],
+    ["name is too long",   { name: "x".repeat(101) }],
+    ["id is not a uuid",   { exerciseId: "abc" }],
+  ])('%s', async (_name, patch) => {
+    const response = await create(admin, { ...goodExercise(), ...patch });
+    expect(response.statusCode).toBe(400);
+    expect(mockPutCommands.length).toBe(0);
+  });
+});
+
+describe('failures (item 3.1)', () => {
+  test('a database error returns 500 with a generic message, not a crash', async () => {
+    mockFailNextPut = new Error("DynamoDB exploded");
+    const response = await create(admin, goodExercise());
+    expect(response.statusCode).toBe(500);
+    expect(response.body).not.toContain("exploded");
+  });
+
+  test('error responses carry CORS headers', async () => {
+    mockFailNextPut = new Error("DynamoDB exploded");
+    const response = await create(admin, goodExercise());
+    expect(response.headers["Access-Control-Allow-Origin"]).toBe("*");
   });
 });

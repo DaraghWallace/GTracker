@@ -7,6 +7,7 @@ const fakeTables: Record<string, { idField: string; item: Record<string, any> }>
 };
 
 let deleteCalls: any[] = [];
+let failNext: "get" | "delete" | null = null;
 
 jest.mock('@aws-sdk/lib-dynamodb', () => {
   const actual = jest.requireActual('@aws-sdk/lib-dynamodb');
@@ -18,6 +19,7 @@ jest.mock('@aws-sdk/lib-dynamodb', () => {
           const table = fakeTables[process.env.TABLE_NAME ?? ""];
 
           if (command instanceof actual.GetCommand) {
+            if (failNext === "get") return Promise.reject(new Error("DynamoDB exploded"));
             if (!table) return Promise.resolve({ Item: undefined });
             const requestedKey = command.input.Key ?? {};
             const idMatches = requestedKey[table.idField] === table.item[table.idField];
@@ -27,6 +29,7 @@ jest.mock('@aws-sdk/lib-dynamodb', () => {
           }
 
           if (command instanceof actual.DeleteCommand) {
+            if (failNext === "delete") return Promise.reject(new Error("DynamoDB exploded"));
             deleteCalls.push(command);
             return Promise.resolve({});
           }
@@ -53,6 +56,8 @@ async function deleteFrom(tableName: string, claims: Record<string, any>, pathPa
 
 beforeEach(() => {
   deleteCalls = [];
+  failNext = null;
+  jest.spyOn(console, 'error').mockImplementation(() => {}); // keep test output quiet
 });
 
 test('401 when there is no sub', async () => {
@@ -119,5 +124,34 @@ describe('Exercises', () => {
     const claims = { sub: "ATTACKER", "custom:userType": "developer" };
     expect(await deleteFrom("Exercises", claims, { exerciseId: "item_1" })).toBe(403);
     expect(deleteCalls.length).toBe(0);
+  });
+});
+
+describe('bad input and failures (item 3.1)', () => {
+  test.each([
+    ["Sessions",         member("OWNER"), {}],
+    ["SessionExercises", member("OWNER"), { wrongName: "item_1" }],
+    ["Exercises",        admin("ADMIN_1"), { wrongName: "item_1" }],
+  ])('%s: a missing id in the path is 400, nothing deleted', async (table, claims, path) => {
+    expect(await deleteFrom(table, claims, path)).toBe(400);
+    expect(deleteCalls.length).toBe(0);
+  });
+
+  test('a failed lookup is a 500, nothing deleted', async () => {
+    failNext = "get";
+    expect(await deleteFrom("Sessions", member("OWNER"), { sessionId: "item_1" })).toBe(500);
+    expect(deleteCalls.length).toBe(0);
+  });
+
+  test('a failed delete is a generic 500 with CORS headers', async () => {
+    failNext = "delete";
+    process.env.TABLE_NAME = "Sessions";
+    const response = await handler({
+      requestContext: { authorizer: { claims: member("OWNER") } },
+      pathParameters: { sessionId: "item_1" },
+    } as any);
+    expect(response.statusCode).toBe(500);
+    expect(response.body).not.toContain("exploded");
+    expect(response.headers["Access-Control-Allow-Origin"]).toBe("*");
   });
 });

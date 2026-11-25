@@ -2,6 +2,7 @@ import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
 import { DynamoDBDocumentClient, GetCommand, PutCommand } from "@aws-sdk/lib-dynamodb";
 import { APIGatewayProxyEvent } from "aws-lambda";
 import { isInGroup } from "../auth";
+import { pickAllowedFields } from "../fieldRules";
 
 const docClient = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 
@@ -9,6 +10,12 @@ const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "*",
 };
+
+const reply = (statusCode: number, body: unknown) => ({
+  statusCode,
+  headers: CORS_HEADERS,
+  body: JSON.stringify(body),
+});
 
 export const handler = async (event: APIGatewayProxyEvent) => {
   const tableName = process.env.TABLE_NAME!;
@@ -19,22 +26,22 @@ export const handler = async (event: APIGatewayProxyEvent) => {
 
   // Gate 1: who are you? (401)
   if (!callerSub) {
-    return { statusCode: 401, headers: CORS_HEADERS, body: JSON.stringify({ error: "Unauthorized" }) };
+    return reply(401, { error: "Unauthorized" });
   }
 
   if (!event.pathParameters) {
-    return { statusCode: 400, headers: CORS_HEADERS, body: JSON.stringify({ error: "Fail to fetch Path Params" }) };
+    return reply(400, { error: "Fail to fetch Path Params" });
   }
 
   if (!event.body) {
-    return { statusCode: 400, headers: CORS_HEADERS, body: JSON.stringify({ error: "event body missing" }) };
+    return reply(400, { error: "event body missing" });
   }
 
   // Gate 2: build the key for this table. Each table has its own update rule:
   //   Sessions:         owner only. The key includes callerSub, so a session that
   //                     belongs to someone else simply isn't found (404).
   //   SessionExercises: owner only. The key has no user, so we check the
-  //                     owner after the lookup (Gate 4).
+  //                     owner after the lookup (Gate 5).
   //   Exercises:        admin only (checked here). Any admin may edit any exercise.
   let key: Record<string, string | undefined>;
   switch (tableName) {
@@ -46,63 +53,62 @@ export const handler = async (event: APIGatewayProxyEvent) => {
       break;
     case "Exercises":
       if (!isAdmin) {
-        return { statusCode: 403, headers: CORS_HEADERS, body: JSON.stringify({ error: "Forbidden" }) };
+        return reply(403, { error: "Forbidden" });
       }
       key = { exerciseId: event.pathParameters.exerciseId };
       break;
     default:
-      return { statusCode: 404, headers: CORS_HEADERS, body: JSON.stringify({ error: "Path Failure" }) };
+      return reply(404, { error: "Path Failure" });
   }
 
   // Every part of the key must have a value (e.g. the id in the URL was present).
   if (Object.values(key).some((value) => !value)) {
-    return { statusCode: 400, headers: CORS_HEADERS, body: JSON.stringify({ error: "Item not specified" }) };
+    return reply(400, { error: "Item not specified" });
   }
 
-  // Parse the body now, after the role check. Bad JSON is the caller's fault (400).
-  let safeBody: Record<string, any>;
+  // Gate 3: is the body valid JSON? (400). Bad JSON is the caller's fault, not ours.
+  let parsed: unknown;
   try {
-    const { userId, ...rest } = JSON.parse(event.body); // any client-sent userId is thrown away
-    safeBody = rest;
+    parsed = JSON.parse(event.body);
   } catch {
-    return { statusCode: 400, headers: CORS_HEADERS, body: JSON.stringify({ error: "Invalid JSON in request body" }) };
+    return reply(400, { error: "Invalid JSON in request body" });
   }
 
-  // Gate 3: does the item exist? (404)
-  const existing = await docClient.send(new GetCommand({
-    TableName: tableName,
-    Key: key,
-  }));
-
-  if (!existing.Item) {
-    return { statusCode: 404, headers: CORS_HEADERS, body: JSON.stringify({ error: "Item not found" }) };
-  }
-
-  // Gate 4: owner check, ONLY for the table whose key doesn't include the user.
-  if (tableName === "SessionExercises" && existing.Item.userId !== callerSub) {
-    return { statusCode: 403, headers: CORS_HEADERS, body: JSON.stringify({ error: "Forbidden" }) };
-  }
-
-  // Fields that always come from the STORED item, never from the request.
-  // Some items (e.g. exercises added by hand) have no userId, so only pin it if it exists.
-  const pinned: Record<string, any> = {};
-  if (existing.Item.userId) {
-    pinned.userId = existing.Item.userId;
-  }
-  // Security item 2.2: a session exercise can never be moved into another session.
-  if (tableName === "SessionExercises" && existing.Item.sessionId) {
-    pinned.sessionId = existing.Item.sessionId;
+  // Gate 4: keep ONLY the allowed fields, each the right type and size (400).
+  // Ids, the owner and the sessionId are not on the list, so a client can never change them
+  // (security items 2.2 and 2.4). Rejected here, before any database call.
+  const picked = pickAllowedFields(tableName, parsed, "update");
+  if (!picked.ok) {
+    return reply(400, { error: picked.reason });
   }
 
   try {
+    // Gate 5: does the item exist? (404)
+    const existing = await docClient.send(new GetCommand({
+      TableName: tableName,
+      Key: key,
+    }));
+
+    if (!existing.Item) {
+      return reply(404, { error: "Item not found" });
+    }
+
+    // Gate 6: owner check, ONLY for the table whose key doesn't include the user. (403)
+    if (tableName === "SessionExercises" && existing.Item.userId !== callerSub) {
+      return reply(403, { error: "Forbidden" });
+    }
+
+    // MERGE, don't replace: the stored item, with just the allowed fields changed.
+    // So the keys, the owner and sessionId stay exactly as stored, a field the client did not
+    // send keeps its value (the old full replace deleted it), and nothing unknown is added.
     await docClient.send(new PutCommand({
       TableName: tableName,
-      Item: { ...safeBody, ...key, ...pinned },
+      Item: { ...existing.Item, ...picked.fields },
     }));
   } catch (error) {
     console.error("Failed to update item:", error); // full detail stays in the logs
-    return { statusCode: 500, headers: CORS_HEADERS, body: JSON.stringify({ error: "Failed to update" }) };
+    return reply(500, { error: "Failed to update" });
   }
 
-  return { statusCode: 200, headers: CORS_HEADERS, body: JSON.stringify({ message: "updated" }) };
+  return reply(200, { message: "updated" });
 };

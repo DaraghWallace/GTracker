@@ -23,16 +23,28 @@ export const handler = async (event: APIGatewayProxyEvent) => {
     return { statusCode: 403, headers: CORS_HEADERS, body: JSON.stringify({ error: "Not a trainer" }) };
   }
 
-  let body;
+  let body: any;
   try {
     body = JSON.parse(event.body ?? "{}");
   } catch {
     return { statusCode: 400, headers: CORS_HEADERS, body: JSON.stringify({ error: "Invalid JSON" }) };
   }
 
-  const { clientId, date, ...sessionData } = body;
-  if (!clientId) {
+  if (body === null || typeof body !== "object" || Array.isArray(body)) {
+    return { statusCode: 400, headers: CORS_HEADERS, body: JSON.stringify({ error: "Body must be a JSON object" }) };
+  }
+
+  // Allow-list (item 2.4): only these three fields are ever read from the body.
+  const { clientId, date, focus } = body;
+
+  if (typeof clientId !== "string" || clientId.length < 1 || clientId.length > 64) {
     return { statusCode: 400, headers: CORS_HEADERS, body: JSON.stringify({ error: "clientId required" }) };
+  }
+  if (typeof date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+    return { statusCode: 400, headers: CORS_HEADERS, body: JSON.stringify({ error: "date must be YYYY-MM-DD" }) };
+  }
+  if (focus !== undefined && focus !== null && (typeof focus !== "string" || focus.length > 50)) {
+    return { statusCode: 400, headers: CORS_HEADERS, body: JSON.stringify({ error: "Invalid focus" }) };
   }
 
   try {
@@ -46,11 +58,11 @@ export const handler = async (event: APIGatewayProxyEvent) => {
     }
 
     const newItem = {
-      ...sessionData,
       sessionId: randomUUID(),
       userId: clientId,
       createdBy: trainerId,
       dateDone: date,
+      focus: focus ?? null,
     };
 
     await docClient.send(new PutCommand({

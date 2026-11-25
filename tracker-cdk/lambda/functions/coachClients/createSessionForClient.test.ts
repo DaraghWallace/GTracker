@@ -81,7 +81,7 @@ describe('createSessionForClient handler', () => {
 
   test("returns 403 if trainer is not this client's coach", async () => {
     const response = await handler(
-      makeEvent({ sub: "TRAINER_1", "cognito:groups": "trainers" }, { clientId: "CLIENT_2" }) // belongs to SOMEONE_ELSE
+      makeEvent({ sub: "TRAINER_1", "cognito:groups": "trainers" }, { clientId: "CLIENT_2", date: "2026-10-26" }) // belongs to SOMEONE_ELSE
     );
     expect(response.statusCode).toBe(403);
     expect(lastPutItem).toBeNull();
@@ -111,5 +111,40 @@ describe('createSessionForClient handler', () => {
     expect(response.statusCode).toBe(200);
     expect(lastPutItem.userId).toBe("CLIENT_1");
     expect(lastPutItem.createdBy).toBe("TRAINER_1");
+  });
+
+  const trainer = { sub: "TRAINER_1", "cognito:groups": "trainers" };
+
+  test('extra fields in the body are not stored (item 2.4)', async () => {
+    await handler(makeEvent(trainer, { clientId: "CLIENT_1", date: "2026-10-26", focus: "Legs", userId: "VICTIM", sessionId: "FIXED", isAdmin: true, huge: "x".repeat(5000) }));
+    expect(Object.keys(lastPutItem).sort()).toEqual(["createdBy", "dateDone", "focus", "sessionId", "userId"]);
+    expect(lastPutItem.userId).toBe("CLIENT_1");
+    expect(lastPutItem.sessionId).not.toBe("FIXED");
+  });
+
+  test('focus may be left out (stored as null)', async () => {
+    const response = await handler(makeEvent(trainer, { clientId: "CLIENT_1", date: "2026-10-26" }));
+    expect(response.statusCode).toBe(200);
+    expect(lastPutItem.focus).toBeNull();
+  });
+
+  test.each([
+    ["clientId is a number", { clientId: 5, date: "2026-10-26" }],
+    ["clientId is an object", { clientId: { a: 1 }, date: "2026-10-26" }],
+    ["clientId is too long", { clientId: "x".repeat(65), date: "2026-10-26" }],
+    ["date is missing", { clientId: "CLIENT_1" }],
+    ["date is not a date", { clientId: "CLIENT_1", date: "yesterday" }],
+    ["date has a time on it", { clientId: "CLIENT_1", date: "2026-10-26T00:00:00Z" }],
+    ["focus is a number", { clientId: "CLIENT_1", date: "2026-10-26", focus: 5 }],
+    ["focus is too long", { clientId: "CLIENT_1", date: "2026-10-26", focus: "x".repeat(51) }],
+  ])('400 when %s (nothing written)', async (_name, body) => {
+    const response = await handler(makeEvent(trainer, body));
+    expect(response.statusCode).toBe(400);
+    expect(lastPutItem).toBeNull();
+  });
+
+  test.each(["null", "[]"])('400 when the body is %s', async (raw) => {
+    const response = await handler(makeEvent(trainer, raw));
+    expect(response.statusCode).toBe(400);
   });
 });

@@ -54,23 +54,33 @@ export const handler = async (event: APIGatewayProxyEvent) => {
       return { statusCode: 404, headers: CORS_HEADERS, body: JSON.stringify({ error: "Path Failure" }) };
   }
 
-  const existing = await docClient.send(new GetCommand({
-    TableName: tableName,
-    Key: key,
-  }));
-
-  if (!existing.Item) {
-    return { statusCode: 404, headers: CORS_HEADERS, body: JSON.stringify({ error: "Item not found" }) };
+  // Every part of the key must have a value (e.g. the id in the URL was present).
+  if (Object.values(key).some((value) => !value)) {
+    return { statusCode: 400, headers: CORS_HEADERS, body: JSON.stringify({ error: "Item not specified" }) };
   }
 
-  if (tableName === "SessionExercises" && existing.Item.userId !== callerSub) {
-    return { statusCode: 403, headers: CORS_HEADERS, body: JSON.stringify({ error: "Forbidden" }) };
-  }
+  try {
+    const existing = await docClient.send(new GetCommand({
+      TableName: tableName,
+      Key: key,
+    }));
 
-  await docClient.send(new DeleteCommand({
-    TableName: tableName,
-    Key: key,
-  }));
+    if (!existing.Item) {
+      return { statusCode: 404, headers: CORS_HEADERS, body: JSON.stringify({ error: "Item not found" }) };
+    }
+
+    if (tableName === "SessionExercises" && existing.Item.userId !== callerSub) {
+      return { statusCode: 403, headers: CORS_HEADERS, body: JSON.stringify({ error: "Forbidden" }) };
+    }
+
+    await docClient.send(new DeleteCommand({
+      TableName: tableName,
+      Key: key,
+    }));
+  } catch (error) {
+    console.error("Failed to delete item:", error); // full detail stays in the logs
+    return { statusCode: 500, headers: CORS_HEADERS, body: JSON.stringify({ error: "Failed to delete" }) };
+  }
 
   return { statusCode: 200, headers: CORS_HEADERS, body: JSON.stringify({ message: "Item deleted" }) };
 };
