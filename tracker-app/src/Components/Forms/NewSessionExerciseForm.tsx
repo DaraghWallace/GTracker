@@ -89,7 +89,9 @@ export default function NewSessionExerciseForm({ sessionId, exercises, sessionEx
           {selectedExercise && <button aria-label="Change exercise" onClick={() => setSelectedExercise(null)}><FaPen /></button>}
         </div>
 
-        <div className="thick_text">{selectedExercise && `PR: ${displayPR(selectedExercise, sessionExercises)}kgs`}</div>
+        {selectedExercise?.group != "Cardio" &&
+          <div className="thick_text">{selectedExercise && `PR: ${displayPR(selectedExercise, sessionExercises)}kgs`}</div>
+        }
 
         {!selectedExercise && ( //Exercise Select
           <div className="f_p_exercises" >
@@ -213,8 +215,6 @@ function displayPR(selectedExercise: exercise, sessionExercises: sessionExercise
     tempSets.forEach(tSet => { bestOfArr.push(Number(tSet.split('x')[0]))});
   } })  
 
-  console.log(bestOfArr);
-  
   return Math.max(...bestOfArr)
 }
 
