@@ -11,6 +11,7 @@ import "../../CSS/form.css"
 type Props = {
   sessionId: string;
   exercises: exercise[];
+  sessionExercises: sessionExercise[];
   setSessionExercises: Dispatch<SetStateAction<sessionExercise[]>>;
   setNewSetFormOpen: Dispatch<SetStateAction<boolean>>
   sessionSets: sessionExercise[]
@@ -24,8 +25,9 @@ type Props = {
     in sync so a removed row's leftover value can't sneak into the submission.
 */
 
-export default function NewSessionExerciseForm({ sessionId, exercises, setSessionExercises, setNewSetFormOpen, sessionSets }: Props) {
+export default function NewSessionExerciseForm({ sessionId, exercises, sessionExercises, setSessionExercises, setNewSetFormOpen, sessionSets }: Props) {
   const [selectedExercise, setSelectedExercise] = useState<exercise | null>(null);
+  const [searchExercise, setSearchExercise] = useState("");
   const [numOfSets, setNumOfSets] = useState(0);
   const [setArr, setSetArr] = useState<string[]>([]);
   const [toFailure, setToFailure] = useState(false);
@@ -77,6 +79,8 @@ export default function NewSessionExerciseForm({ sessionId, exercises, setSessio
     }
   }
 
+  const fltdExercises: exercise[] = exercises.filter(obj => obj.name.toLowerCase().includes(searchExercise.toLowerCase()))
+
   return (
     <div className="form">
       <div className="f_panel">
@@ -85,15 +89,21 @@ export default function NewSessionExerciseForm({ sessionId, exercises, setSessio
           {selectedExercise && <button aria-label="Change exercise" onClick={() => setSelectedExercise(null)}><FaPen /></button>}
         </div>
 
-        {/* <div className="thick_text">{selectedExercise && `PR: ${displayPR(selectedExercise)}kgs`}</div> */}
+        <div className="thick_text">{selectedExercise && `PR: ${displayPR(selectedExercise, sessionExercises)}kgs`}</div>
 
         {!selectedExercise && ( //Exercise Select
           <div className="f_p_exercises" >
-            {[...new Set(exercises.map(e => e.group))].map(group => (
+            <div className="f_p_e_header">
+              <input type="text" placeholder="Search Exercise" onChange={(e)=>setSearchExercise(e.target.value)}/>
+              {/* <button><FaMagnifyingGlass/></button> */}
+            </div>
+
+
+            {[...new Set(fltdExercises.map(e => e.group))].map(group => (
               <div key={group}>
                 <div className="f_p_e_header">{group}:</div>
                 <div className="f_e_cont">
-                  {exercises.filter(e => e.group === group).map(exercise => (
+                  {fltdExercises.filter(e => e.group === group).map(exercise => (
                     <button className="f_e_button" key={exercise.exerciseId} onClick={() => setSelectedExercise(exercise)}>
                       {exercise.name}
                     </button>
@@ -104,14 +114,11 @@ export default function NewSessionExerciseForm({ sessionId, exercises, setSessio
           </div>
         )}
 
-
-
         <div className="f_p_row_snug">
           <div className="thick_text">Sets: {numOfSets}</div>
           <button aria-label="Add set" onClick={incrementSets}><FaPlus /></button>
           {numOfSets >= 1 && <button aria-label="Remove set" onClick={decrementSets}><FaMinus /></button>}
         </div>
-
 
         {selectedExercise?.group == "Cardio" ? 
           <div className="f_p_sets">
@@ -176,7 +183,7 @@ export default function NewSessionExerciseForm({ sessionId, exercises, setSessio
                     />
                   </div>
                 </div>
-            }
+          }
 
           {message && <div className="thick_text">{message}</div>}
 
@@ -198,7 +205,16 @@ function renderSetRows(numOfSets: number, setArr: string[], setSetArr: Dispatch<
   ));
 }
 
-// function displayPR(selectedExercise: exercise): number  {
-//   return 3
-// }
+function displayPR(selectedExercise: exercise, sessionExercises: sessionExercise[]): number  {
+  let bestOfArr: number[] = []
+  
+  sessionExercises.map(seshEx => {if (seshEx.exerciseId == selectedExercise.exerciseId) {
+    let tempSets = seshEx.sets.split(",")
+    tempSets.forEach(tSet => { bestOfArr.push(Number(tSet.split('x')[0]))});
+  } })  
+
+  console.log(bestOfArr);
+  
+  return Math.max(...bestOfArr)
+}
 

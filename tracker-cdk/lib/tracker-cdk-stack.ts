@@ -14,6 +14,13 @@ export class TrackerCdkStack extends cdk.Stack {
 
     const api = new apigateway.RestApi(this, "TrackerApi", {
       restApiName: "Gym Track Service",
+      // Throttling (security item 3.4): a cap on requests per second for every route, so one
+      // user or script can't run up the bill or flood the Lambdas. Over the limit, API Gateway
+      // answers 429 Too Many Requests. These limits are per route, shared by all users.
+      deployOptions: {
+        throttlingRateLimit: 20,  // steady requests per second
+        throttlingBurstLimit: 40, // short spikes up to this many at once
+      },
       defaultCorsPreflightOptions: {
         allowOrigins: apigateway.Cors.ALL_ORIGINS,
         allowMethods: apigateway.Cors.ALL_METHODS,

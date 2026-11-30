@@ -161,6 +161,7 @@ export default function SessionEle({ session, setSessionData, exercises, session
           <NewSessionExerciseForm
             sessionId={session.sessionId}
             exercises={exercises}
+            sessionExercises = {sessionExercises}
             setSessionExercises={setSessionExercises}
             setNewSetFormOpen={setNewSetFormOpen}
             sessionSets={sessionSets}
