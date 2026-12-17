@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import type { exercise, session, sessionExercise } from "../Helpers/customTypes";
-import { buildStrengthProgArr, groupByMuscleGroup, getBuckets, bestRep } from "../Helpers/progressData";
+import { buildStrengthProgArr, groupByMuscleGroup, getBuckets, bestRep, buildWeightProgArr } from "../Helpers/progressData";
 
 import { Chart as ChartJS, LineElement, PointElement, LinearScale, CategoryScale, Tooltip, Legend } from "chart.js";
 import { Line } from "react-chartjs-2";
@@ -43,18 +43,53 @@ type Series = { name: string; reps: ReturnType<typeof bestRep>[] };
 
 export default function ProgressGraph({ exercises, sessionData, sessionExercises, monthFilter, yearFilter }: Props) {
   const isMobile = useIsMobile();
-  const chartOptions = useMemo(() => getLineChartOptions(isMobile), [isMobile]);
 
   const strengthProgArr = buildStrengthProgArr(exercises, sessionData, sessionExercises);
   const buckets = getBuckets(monthFilter, yearFilter, sessionData.map((s) => s.dateDone));
   const grouped = groupByMuscleGroup(strengthProgArr);
 
+  const weightData = buildWeightProgArr(sessionData);
+
+  // One value per bucket: the most recent logged weight within that bucket
+  const bucketedWeights: (number | null)[] = buckets.map((b) => {
+    const inBucket = weightData
+      .filter((d) => b.matches(d.date) && d.userWeight !== 0)
+      .sort((a, c) => new Date(a.date).getTime() - new Date(c.date).getTime());
+
+    return inBucket.length ? inBucket.at(-1)!.userWeight : null;
+  });
+
+  const weightLine = {
+    labels: buckets.map((b) => b.label),
+    datasets: [{
+      label: 'Weight',
+      data: bucketedWeights,
+      spanGaps: true,
+      fill: false,
+      tension: 0.1,
+      borderColor: PALETTE[0],
+      backgroundColor: PALETTE[0],
+      pointBackgroundColor: PALETTE[0],
+    }]
+  };
+
+  const weightChartOptions = getLineChartOptions(
+    isMobile,
+    bucketedWeights.filter((w): w is number => w !== null)
+  );
+
   return (
     <div className="Graph_container">
+      <div className="graph_item">
+        <div className="gi_header">Weight tracker</div>
+        <div className="gi_chart_wrap">
+          <Line data={weightLine} options={weightChartOptions} />
+        </div>
+      </div>
+
       {grouped.map(({ group, exercises: groupExercises }) => {
         if (group === "Cardio") return null;
 
-        // Best rep per bucket for each exercise, keeping only those with any data in range
         const series: Series[] = groupExercises
           .map((itm) => ({
             name: itm.exerciseName,
@@ -64,11 +99,14 @@ export default function ProgressGraph({ exercises, sessionData, sessionExercises
 
         if (!series.length) return null;
 
+        const allReps = series.flatMap((s) => s.reps).filter((r): r is number => r !== "-");
+        const groupChartOptions = getLineChartOptions(isMobile, allReps);
+
         return (
           <div className="graph_item" key={group}>
             <div className="gi_header">{group}</div>
             <div className="gi_chart_wrap">
-              <Line data={toChartJsData(buckets.map((b) => b.label), series)} options={chartOptions} />
+              <Line data={toChartJsData(buckets.map((b) => b.label), series)} options={groupChartOptions} />
             </div>
           </div>
         );
@@ -93,10 +131,16 @@ function useIsMobile(breakpoint = MOBILE_BREAKPOINT): boolean {
   return isMobile;
 }
 
-function getLineChartOptions(isMobile: boolean): ChartOptions<"line"> {
+const Y_AXIS_PADDING = 10;
+
+function getLineChartOptions(isMobile: boolean, values: number[] = []): ChartOptions<"line"> {
   const fontSize = isMobile ? 15 : 18;
-  const gridColor = isMobile ? "#dddddd33" : TEXT_COLOR; // faint on mobile, solid on desktop
+  const gridColor = isMobile ? "#dddddd33" : TEXT_COLOR;
   const ticks = { color: TEXT_COLOR, font: { size: fontSize } };
+
+  const valid = values.filter((v) => v != null && !Number.isNaN(v));
+  const min = valid.length ? Math.max(0, Math.min(...valid) - Y_AXIS_PADDING) : 0;
+  const max = valid.length ? Math.max(...valid) + Y_AXIS_PADDING : 100;
 
   return {
     responsive: true,
@@ -112,7 +156,8 @@ function getLineChartOptions(isMobile: boolean): ChartOptions<"line"> {
       y: {
         grid: { color: gridColor, lineWidth: 1 },
         ticks: { ...ticks, maxTicksLimit: isMobile ? 5 : undefined },
-        min: 0,
+        min,
+        max,
       },
     },
     plugins: {

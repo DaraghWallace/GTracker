@@ -11,6 +11,7 @@ import NewSessionForm from "./Forms/NewSessionForm";
 import "../CSS/Body.css";
 import "../CSS/form.css";
 import { FaPlus, FaPen, FaXmark, FaChartLine, FaTableList, FaAngleUp, FaAngleDown } from "react-icons/fa6";
+import { FaSortNumericDownAlt, FaSortNumericUp } from "react-icons/fa";
 
 /*
   Body.tsx - main content area of the app.
@@ -86,9 +87,9 @@ export default function Body({
         {/* Sort order (sessions only) */}
         {page === "sessions" && (
           <div className="b_h_filter">
-            <div className="b_h_f_text">Sort by: </div>
-            <button className="filter_button" onClick={() => setDateSort(!dateSort)}>
-              {dateSort ? "Ascending" : "Descending"}
+            <div className="b_h_f_text">Date: </div>
+            <button onClick={() => setDateSort(!dateSort)}>
+              {dateSort ? <FaSortNumericUp/> : <FaSortNumericDownAlt />}
             </button>
           </div>
         )}
